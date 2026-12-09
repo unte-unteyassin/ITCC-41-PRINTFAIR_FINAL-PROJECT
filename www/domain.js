@@ -1,38 +1,26 @@
-/* shared, dependency-free validation rules used by the app and the smoke tests */
+/* Shared, dependency-free validation rules used by the app and kiosk. */
 (() => {
   'use strict';
-  function parsePageRange(value, maximumPages) {
-    const max = Number(maximumPages);
-    if (!Number.isInteger(max) || max < 1 || max > 5000) return null;
-    const input = String(value ?? '').replace(/\s+/g, '');
-    if (!input || input.length > 200) return null;
-    const parts = input.split(',');
-    if (!parts.length || parts.length > max) return null;
-    const selected = new Set();
-    for (const part of parts) {
-      if (!/^\d+(?:-\d+)?$/.test(part)) return null;
-      const [first, last = first] = part.split('-').map(Number);
-      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first || last > max) return null;
-      for (let page = first; page <= last; page++) selected.add(page);
-    }
-    return selected.size || null;
-  }
   function expandPageRange(value, maximumPages) {
     const max = Number(maximumPages);
     if (!Number.isInteger(max) || max < 1 || max > 5000) return null;
-    const input = String(value ?? '').replace(/\s+/g, '');
+    const input = String(value ?? '').trim();
     if (!input || input.length > 200) return null;
     const selected = [];
     const seen = new Set();
     for (const part of input.split(',')) {
-      if (!/^\d+(?:-\d+)?$/.test(part)) return null;
-      const [first, last = first] = part.split('-').map(Number);
-      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first || last > max) return null;
+      const match = part.match(/^\s*(\d{1,4})\s*(?:-\s*(\d{1,4})\s*)?$/);
+      if (!match) return null;
+      const first = Number(match[1]), last = Number(match[2] ?? match[1]);
+      if (first < 1 || last < first || last > max) return null;
       for (let page = first; page <= last; page++) {
         if (!seen.has(page)) { seen.add(page); selected.push(page); }
       }
     }
     return selected.length ? selected : null;
+  }
+  function parsePageRange(value, maximumPages) {
+    return expandPageRange(value, maximumPages)?.length ?? null;
   }
   function canReserve(remainingPages, requestedPages) {
     const remaining = Number(remainingPages);

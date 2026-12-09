@@ -27,8 +27,8 @@ Gradle compatible with the installed Cordova Android platform
 Setup
 Clone the repository:
 ```bash
-   git clone https://github.com/unte-unteyassin/ITCC-41-FINAL-PROJECT.git
-   cd ITCC-41-FINAL-PROJECT
+   git clone https://github.com/unte-unteyassin/ITCC-41-PRINTFAIR_FINAL-PROJECT.git
+   cd ITCC-41-PRINTFAIR_FINAL-PROJECT
    ```
 Install the Cordova Android platform if it is not already installed:
 ```bash
@@ -68,6 +68,9 @@ Then open the kiosk page at:
 http://localhost:8765/kiosk.html
 ```
 The local server is for development/testing. A deployed kiosk requires an appropriate hosting environment and secure access configuration.
+Release notes
+PrintFair currently accepts PDF files only (maximum 20 MiB and 5,000 pages). The deployed retrieval code expires 24 hours after submission. Retrieval records selected pages; physical printing is not independently verified. The checked-in PRINTFAIR.apk is the previous build; rebuild and test the Android package before distributing this updated source. The kiosk may be served separately.
+
 Tests
 Run the included smoke test with:
 ```bash
@@ -75,7 +78,7 @@ npm test
 ```
 
 Repository
-https://github.com/unte-unteyassin/ITCC-41-FINAL-PROJECT
+https://github.com/unte-unteyassin/ITCC-41-PRINTFAIR_FINAL-PROJECT
 
 Course: ITCC 41 – Mobile Applications Development  
 Institution: Xavier University – Ateneo de Cagayan  
