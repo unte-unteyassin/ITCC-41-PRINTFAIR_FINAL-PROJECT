@@ -14,6 +14,7 @@
   const openPdf = document.querySelector('#open-pdf');
   let staffProfile = null;
   let currentObjectUrl = null;
+  let retrieving = false;
 
   function populateStations(stations) {
     const select = document.querySelector('#station-id');
@@ -110,7 +111,8 @@
     }
     const stationId = document.querySelector('#station-id').value;
     const station = state.stations?.find(x => x.id === stationId);
-    if (station && station.status !== 'Operational') throw new Error('The selected station is not operational. Choose another station.');
+    if (!station) throw new Error('Select a valid printing station.');
+    if (station.status !== 'Operational') throw new Error('The selected station is not operational. Choose another station.');
     let blob = record.storageKey ? await window.PrintFairFiles.get(record.storageKey) : null;
     let demoSample = false;
     if (!blob && !record.storageKey) {
@@ -130,36 +132,69 @@
   }
 
   async function retrieve() {
+    if (retrieving) return;
     result.hidden = true; openPdf.hidden = true;
+    if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
     const code = input.value.trim().toUpperCase();
     if (!code) return show('Enter the code from the student request.');
+    if (!/^CN3-[A-Z0-9]{4,12}$/.test(code)) return show('Enter a valid retrieval code.');
+    const retrieveButton = document.querySelector('#retrieve');
+    const resetButton = document.querySelector('#reset');
+    retrieving = true;
+    retrieveButton.disabled = true; resetButton.disabled = true; staffLogout.disabled = true;
+    show('Preparing the requested document…', 'info');
+    let preparedUrl = null;
     try {
       let record, url, demoSample = false;
       if (cloudMode) {
         if (staffProfile?.role !== 'admin') throw new Error('Authorized library staff sign-in is required.');
-        record = await backend.claimCode(code, document.querySelector('#station-id').value);
-        if (record.status === 'Expired') throw new Error('This retrieval code has expired. The request remains in history.');
-        if (record.status !== 'Retrieved') throw new Error('The retrieval could not be completed.');
-        const sourceUrl = await backend.signedPdfUrl(record.storagePath);
+        const stationId = document.querySelector('#station-id').value;
+        if (!stationId) throw new Error('Select an operational printing station.');
+        const stations = await backend.loadStations();
+        if (!stations.some(station => station.id === stationId && station.status === 'Operational')) {
+          populateStations(stations);
+          throw new Error('The selected station is unavailable. Choose an operational station.');
+        }
+        const candidate = await backend.getRequestByCode(code);
+        if (!candidate) throw new Error('Code not found. Check the code in My Requests.');
+        if (candidate.status !== 'Reserved') throw new Error('This code has already been used or is no longer active.');
+        if (candidate.expiresAt && new Date(candidate.expiresAt).getTime() <= Date.now()) {
+          throw new Error('This retrieval code has expired.');
+        }
+        if (!candidate.storagePath) throw new Error('The stored PDF is unavailable. The request has not been marked as retrieved.');
+        // Download and prepare the document before the atomic retrieval claim.
+        // A failed download or PDF parse must not consume a retrieval code.
+        const sourceUrl = await backend.signedPdfUrl(candidate.storagePath);
         const response = await fetch(sourceUrl);
-        if (!response.ok) throw new Error('The stored PDF could not be downloaded. The request was retrieved, but the file is unavailable.');
-        const preparedBlob = await createRequestedPagesPdf(await response.blob(), record);
-        url = URL.createObjectURL(preparedBlob);
-        currentObjectUrl = url;
+        if (!response.ok) throw new Error('The stored PDF could not be downloaded. The request has not been marked as retrieved.');
+        let preparedBlob;
+        try {
+          preparedBlob = await createRequestedPagesPdf(await response.blob(), candidate);
+        } catch (error) {
+          throw new Error('The PDF could not be prepared: ' + (error.message || 'Invalid PDF') + '. The request has not been marked as retrieved.');
+        }
+        preparedUrl = URL.createObjectURL(preparedBlob);
+        record = await backend.claimCode(code, stationId);
+        if (record.status === 'Expired') throw new Error('This retrieval code has expired. The request remains in history.');
+        if (record.id !== candidate.id || record.status !== 'Retrieved') throw new Error('This code is no longer available.');
+        url = preparedUrl; currentObjectUrl = url; preparedUrl = null;
       } else {
-        const result = await localRetrieve(code);
-        record = result.record; url = result.url; demoSample = result.demoSample;
+        const local = await localRetrieve(code);
+        record = local.record; url = local.url; demoSample = local.demoSample;
         currentObjectUrl = url;
       }
       document.querySelector('#filename').textContent = record.file;
-      document.querySelector('#details').textContent = `${record.pages} selected pages · Original pages ${record.pageRange} · Retrieved`; 
+      document.querySelector('#details').textContent = `${record.pages} selected pages · Original pages ${record.pageRange} · Retrieved`;
       openPdf.href = url;
       openPdf.textContent = demoSample ? 'Open selected sample pages' : 'Open prepared PDF';
-      openPdf.hidden = false;
-      result.hidden = false;
+      openPdf.hidden = false; result.hidden = false;
       show(cloudMode ? 'Code accepted. The private PDF is ready to open on this library PC.' : 'Code accepted. Retrieval was recorded in this browser demo.', 'success');
     } catch (error) {
+      if (preparedUrl) URL.revokeObjectURL(preparedUrl);
       show(error.message || 'The retrieval could not be completed.');
+    } finally {
+      retrieving = false;
+      retrieveButton.disabled = false; resetButton.disabled = false; staffLogout.disabled = false;
     }
   }
 
