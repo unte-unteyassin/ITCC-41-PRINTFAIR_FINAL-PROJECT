@@ -14,6 +14,7 @@
   const openPdf = document.querySelector('#open-pdf');
   let staffProfile = null;
   let currentObjectUrl = null;
+  let retrieving = false;
 
   function populateStations(stations) {
     const select = document.querySelector('#station-id');
@@ -101,8 +102,10 @@
     if (!record) throw new Error('Code not found. Check the code in My Requests.');
     if (record.status !== 'Reserved') throw new Error(`This request is ${String(record.status).toLowerCase()}; its code is no longer valid.`);
     const time = state.previewTime || new Date().toISOString();
-    const expiresAt = record.expiresAt || `${String(record.createdAt).slice(0,10)}T16:30:00+08:00`;
-    if (new Date(expiresAt).getTime() <= new Date(time).getTime()) {
+    const createdAtMs = new Date(record.createdAt).getTime();
+    const expiresAtMs = record.expiresAt ? new Date(record.expiresAt).getTime() : createdAtMs + 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) throw new Error('The request expiration could not be verified. Contact library staff.');
+    if (expiresAtMs <= new Date(time).getTime()) {
       record.status = 'Expired'; record.reason = 'Unused retrieval code expired'; record.countedPages = 0;
       record.history ||= []; record.history.push({ status:'Expired', at:time, reason:record.reason });
       localStorage.setItem(KEY, JSON.stringify(state));
@@ -110,7 +113,8 @@
     }
     const stationId = document.querySelector('#station-id').value;
     const station = state.stations?.find(x => x.id === stationId);
-    if (station && station.status !== 'Operational') throw new Error('The selected station is not operational. Choose another station.');
+    if (!station) throw new Error('Select a valid printing station.');
+    if (station.status !== 'Operational') throw new Error('The selected station is not operational. Choose another station.');
     let blob = record.storageKey ? await window.PrintFairFiles.get(record.storageKey) : null;
     let demoSample = false;
     if (!blob && !record.storageKey) {
@@ -130,20 +134,37 @@
   }
 
   async function retrieve() {
+    if (retrieving) return;
     result.hidden = true; openPdf.hidden = true;
+    if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
     const code = input.value.trim().toUpperCase();
     if (!code) return show('Enter the code from the student request.');
+    if (!/^CN3-[A-Z0-9]{4,12}$/.test(code)) return show('Enter the retrieval code in the format CN3-XXXXXXXX.');
+    retrieving = true;
+    const retrieveButton = document.querySelector('#retrieve');
+    retrieveButton.disabled = true;
     try {
       let record, url, demoSample = false;
       if (cloudMode) {
         if (staffProfile?.role !== 'admin') throw new Error('Authorized library staff sign-in is required.');
-        record = await backend.claimCode(code, document.querySelector('#station-id').value);
-        if (record.status === 'Expired') throw new Error('This retrieval code has expired. The request remains in history.');
-        if (record.status !== 'Retrieved') throw new Error('The retrieval could not be completed.');
-        const sourceUrl = await backend.signedPdfUrl(record.storagePath);
+        const stationId = document.querySelector('#station-id').value;
+        if (!stationId) throw new Error('Select an operational printing station.');
+        const candidate = await backend.getRequestByCode(code);
+        if (!candidate) throw new Error('Code not found. Check the code in My Requests.');
+        if (candidate.status !== 'Reserved') throw new Error(`This request is ${String(candidate.status).toLowerCase()}; its code is no longer valid.`);
+        if (candidate.expiresAt && new Date(candidate.expiresAt).getTime() <= Date.now()) {
+          const expired = await backend.claimCode(code, stationId);
+          if (expired.status === 'Expired') throw new Error('This retrieval code has expired. The request remains in history.');
+          throw new Error('This retrieval code is no longer available.');
+        }
+        const sourceUrl = await backend.signedPdfUrl(candidate.storagePath);
         const response = await fetch(sourceUrl);
-        if (!response.ok) throw new Error('The stored PDF could not be downloaded. The request was retrieved, but the file is unavailable.');
-        const preparedBlob = await createRequestedPagesPdf(await response.blob(), record);
+        if (!response.ok) throw new Error('The stored PDF could not be downloaded. The request has not been marked as retrieved.');
+        const preparedBlob = await createRequestedPagesPdf(await response.blob(), candidate);
+        record = await backend.claimCode(code, stationId);
+        if (record.id !== candidate.id || record.status !== 'Retrieved') {
+          throw new Error('This code was already used or expired before retrieval could be completed.');
+        }
         url = URL.createObjectURL(preparedBlob);
         currentObjectUrl = url;
       } else {
@@ -160,6 +181,9 @@
       show(cloudMode ? 'Code accepted. The private PDF is ready to open on this library PC.' : 'Code accepted. Retrieval was recorded in this browser demo.', 'success');
     } catch (error) {
       show(error.message || 'The retrieval could not be completed.');
+    } finally {
+      retrieving = false;
+      retrieveButton.disabled = false;
     }
   }
 
