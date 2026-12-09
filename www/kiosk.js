@@ -7,10 +7,9 @@
   const input = document.querySelector('#k-code');
   const message = document.querySelector('#message');
   const result = document.querySelector('#result');
-  const authPanel = document.querySelector('#staff-auth');
-  const retrievePanel = document.querySelector('#retrieve-panel');
-  const staffMessage = document.querySelector('#staff-message');
-  const staffLogout = document.querySelector('#staff-logout');
+  const sessionNote = document.querySelector('#session-note');
+  const sessionHelp = document.querySelector('#session-help');
+  const retrieveButton = document.querySelector('#retrieve');
   const openPdf = document.querySelector('#open-pdf');
   let staffProfile = null;
   let currentObjectUrl = null;
@@ -32,7 +31,6 @@
   }
 
   const show = (text, kind='error') => { message.textContent = text; message.className = kind; };
-  const showStaff = (text, kind='error') => { staffMessage.textContent = text; staffMessage.className = kind; };
   const getState = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } };
   const clean = () => {
     result.hidden = true; openPdf.hidden = true; input.value = ''; message.textContent = ''; message.className = '';
@@ -41,44 +39,24 @@
   };
 
   async function checkStaffSession() {
-    if (!cloudMode) {
-      authPanel.hidden = true; retrievePanel.hidden = false;
-      staffLogout.hidden = true;
-      const localState = getState(); if (localState?.stations) populateStations(localState.stations);
-      // Keep local-demo operation available without displaying the obsolete demo warning.
-      document.querySelector('#kiosk-mode-note').hidden = true;
-      message.textContent = ''; message.className = ''; 
-      return;
+    if(!cloudMode) {
+      const state=getState();if(state?.stations)populateStations(state.stations);
+      sessionNote.textContent='Local demonstration mode (not connected to shared records).';
+      sessionHelp.hidden=true;retrieveButton.disabled=false;return true;
     }
-    authPanel.hidden = false; retrievePanel.hidden = true; staffLogout.hidden = true;
-    const session = await backend.getSession();
-    if (!session?.user) { staffProfile = null; return; }
-    staffProfile = await backend.getProfile(session.user.id);
-    if (staffProfile.role !== 'admin') {
-      await backend.signOut(); staffProfile = null;
-      showStaff('This account is not authorized for library PC retrieval.');
-      return;
+    const session=await backend.getSession();
+    staffProfile=session?.user?await backend.getProfile(session.user.id):null;
+    if(staffProfile?.role!=='admin') {
+      sessionNote.textContent='Sign in once through the staff dashboard on this browser to enable retrieval.';
+      sessionHelp.hidden=false;retrieveButton.disabled=true;return false;
     }
-    const stations = await backend.loadStations(); populateStations(stations);
-    authPanel.hidden = true; retrievePanel.hidden = false; staffLogout.hidden = false;
-    document.querySelector('#kiosk-mode-note').textContent = 'Shared backend connected. A successful retrieval does not verify physical printing.';
-    show(`Signed in as ${staffProfile.display || staffProfile.name}. Select an operational station and enter the student code.`, 'info');
+    const stations=await backend.loadStations();populateStations(stations);
+    sessionNote.textContent='Library PC ready. Enter a student retrieval code.';
+    sessionHelp.hidden=true;retrieveButton.disabled=retrieving;return true;
   }
-
-  async function staffLogin() {
-    const email = document.querySelector('#staff-email').value.trim();
-    const password = document.querySelector('#staff-password').value;
-    if (!email || !password) return showStaff('Enter your staff email and password.');
-    try {
-      const result = await backend.signIn(email, password);
-      if (result.profile.role !== 'admin') {
-        await backend.signOut();
-        throw new Error('This account is not authorized for library PC retrieval.');
-      }
-      staffProfile = result.profile;
-      await checkStaffSession();
-      showStaff('Staff sign-in successful.', 'success');
-    } catch (error) { showStaff(error.message || 'Staff sign-in failed.'); }
+  function sessionFailure(error) {
+    staffProfile=null;sessionHelp.hidden=false;retrieveButton.disabled=true;
+    sessionNote.textContent=error.message||'Could not verify the library PC session.';
   }
 
   async function createRequestedPagesPdf(sourceBlob, record) {
@@ -141,13 +119,15 @@
     const retrieveButton = document.querySelector('#retrieve');
     const resetButton = document.querySelector('#reset');
     retrieving = true;
-    retrieveButton.disabled = true; resetButton.disabled = true; staffLogout.disabled = true;
+    retrieveButton.disabled = true; resetButton.disabled = true;
     show('Preparing the requested document…', 'info');
     let preparedUrl = null;
     try {
       let record, url, demoSample = false;
       if (cloudMode) {
-        if (staffProfile?.role !== 'admin') throw new Error('Authorized library staff sign-in is required.');
+        const session = await backend.getSession();
+        staffProfile = session?.user ? await backend.getProfile(session.user.id) : null;
+        if (staffProfile?.role !== 'admin') { sessionHelp.hidden=false; sessionNote.textContent='Sign in through the staff dashboard first.'; throw new Error('Authorized library staff session required.'); }
         const stationId = document.querySelector('#station-id').value;
         if (!stationId) throw new Error('Select an operational printing station.');
         const stations = await backend.loadStations();
@@ -194,18 +174,13 @@
       show(error.message || 'The retrieval could not be completed.');
     } finally {
       retrieving = false;
-      retrieveButton.disabled = false; resetButton.disabled = false; staffLogout.disabled = false;
+      retrieveButton.disabled = cloudMode && staffProfile?.role !== 'admin'; resetButton.disabled = false;
     }
   }
 
   document.querySelector('#retrieve').addEventListener('click', retrieve);
   input.addEventListener('keydown', event => { if (event.key === 'Enter') retrieve(); });
   document.querySelector('#reset').addEventListener('click', clean);
-  document.querySelector('#staff-login')?.addEventListener('click', staffLogin);
-  document.querySelector('#staff-password')?.addEventListener('keydown', event => { if (event.key === 'Enter') staffLogin(); });
-  staffLogout?.addEventListener('click', async () => {
-    try { await backend.signOut(); staffProfile = null; clean(); await checkStaffSession(); }
-    catch (error) { show(error.message); }
-  });
-  checkStaffSession().catch(error => showStaff(error.message || 'Could not verify staff session.'));
+  window.addEventListener('focus',()=>{if(!retrieving)checkStaffSession().catch(sessionFailure);});
+  checkStaffSession().catch(sessionFailure);
 })();

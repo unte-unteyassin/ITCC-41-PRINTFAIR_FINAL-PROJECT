@@ -25,3 +25,13 @@ assert.equal(rules.canReserve(8, 8), true);
 assert.equal(rules.canReserve(7, 8), false);
 assert.equal(rules.canReserve(20, 0), false);
 console.log(`PrintFair smoke tests passed: ${valid.length} valid ranges, ${invalid.length + 2} invalid cases, and allowance checks.`);
+
+assert.deepEqual(rules.candidatePages('2-5,7',10),[2,3,4,5,7]);
+assert.equal(rules.candidatePages('1 2',20),null);
+assert.equal(rules.candidatePages('00001',10),null);
+assert.equal(rules.candidatePages('',10),null);
+assert.equal(rules.candidatePages('2-11',10),null);
+assert.equal(rules.formatSelectedPages([2,4,5,7]),'2,4-5,7');
+assert.deepEqual(rules.expandPageRange(rules.formatSelectedPages([2,4,5,7]),10),[2,4,5,7]);
+assert.equal(rules.formatSelectedPages([]),'');
+console.log('Page selection regressions passed: 8 assertions.');
