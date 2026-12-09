@@ -27,7 +27,28 @@
     const requested = Number(requestedPages);
     return Number.isInteger(remaining) && Number.isInteger(requested) && requested > 0 && requested <= remaining;
   }
-  const rules = Object.freeze({ parsePageRange, expandPageRange, canReserve });
+  // Checkbox selections use the same range format as the kiosk.
+  function toggleSelectedPage(value, maximumPages, page, checked) {
+    const max = Number(maximumPages);
+    if (!Number.isInteger(max) || max < 1 || max > 5000 ||
+        !Number.isInteger(page) || page < 1 || page > max) return null;
+    const raw = String(value ?? '').trim();
+    const current = raw ? expandPageRange(raw, max) : [];
+    if (!current) return null;
+    const selected = new Set(current);
+    if (checked) selected.add(page); else selected.delete(page);
+    const sorted = [...selected].sort((a, b) => a - b);
+    const ranges = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const first = sorted[i];
+      let last = first;
+      while (i + 1 < sorted.length && sorted[i + 1] === last + 1) last = sorted[++i];
+      ranges.push(first === last ? String(first) : `${first}-${last}`);
+    }
+    const result = ranges.join(',');
+    return result.length <= 200 ? result : null;
+  }
+  const rules = Object.freeze({ parsePageRange, expandPageRange, canReserve, toggleSelectedPage });
   if (typeof module !== 'undefined' && module.exports) module.exports = rules;
   if (typeof window !== 'undefined') window.PrintFairRules = rules;
 })();

@@ -57,3 +57,6 @@ button,.btn{max-width:100%;overflow-wrap:anywhere}
   .pdf-preview-controls>.row{margin-left:0}
   .range-input{width:min(100%,160px)}
 }
+
+/* Page selection synchronized with the range input. */
+.preview-page-choice{display:flex;align-items:center;gap:10px;padding:12px;background:#edf5ff;border:1px solid #c4d8ef;border-radius:8px;color:var(--navy);font-size:13px;font-weight:650;cursor:pointer;min-height:44px}.preview-page-choice input,.page-tile input{width:18px;height:18px;flex-shrink:0;margin:0;accent-color:var(--blue)}.page-selection-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(56px,1fr));gap:6px;margin:10px 0}.page-tile{display:flex;align-items:center;justify-content:center;gap:5px;min-height:42px;border:1px solid var(--stroke);background:#f6f9fd;border-radius:6px;font-size:12px;cursor:pointer}.page-tile:has(input:checked){background:#e7f0fe;border-color:#739bcb;color:var(--navy)}.page-tile.previewing{outline:2px solid var(--blue);outline-offset:-2px}.btn:disabled,.link:disabled{opacity:.5;cursor:not-allowed;filter:none}#page-range{flex:1;min-width:90px}#page-selection-window{margin:4px 0 10px}

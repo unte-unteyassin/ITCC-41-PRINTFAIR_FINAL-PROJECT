@@ -40,3 +40,20 @@ assert.equal(rules.parsePageRange('00001', 10), null);
 assert.deepEqual(rules.expandPageRange('5, 2 - 4, 3', 10), [5, 2, 3, 4]);
 assert.equal(rules.parsePageRange('5, 2 - 4, 3', 10), 4);
 console.log('Page-validation regressions passed: 7 assertions.');
+
+// Preview checkbox selection must round-trip through the shared kiosk parser.
+assert.equal(rules.toggleSelectedPage('', 10, 2, true), '2');
+assert.equal(rules.toggleSelectedPage('2', 10, 4, true), '2,4');
+assert.equal(rules.toggleSelectedPage('2,4', 10, 3, true), '2-4');
+assert.equal(rules.toggleSelectedPage('2-4', 10, 3, false), '2,4');
+assert.equal(rules.toggleSelectedPage('2,4', 10, 2, false), '4');
+assert.equal(rules.toggleSelectedPage('4', 10, 4, false), '');
+assert.equal(rules.toggleSelectedPage('3,3', 10, 3, true), '3');
+assert.equal(rules.toggleSelectedPage('1 2', 20, 3, true), null);
+assert.equal(rules.toggleSelectedPage('', 10, 11, true), null);
+assert.equal(rules.toggleSelectedPage('', 5001, 1, true), null);
+assert.equal(rules.toggleSelectedPage('', 10, 1.5, true), null);
+assert.deepEqual(rules.expandPageRange(rules.toggleSelectedPage('5,2',10,4,true),10), [2,4,5]);
+assert.equal(rules.parsePageRange(rules.toggleSelectedPage('2,4',10,7,true),10),3);
+assert.equal(rules.toggleSelectedPage('1-10',10,5,false),'1-4,6-10');
+console.log('Preview page-selection regressions passed: 14 assertions.');

@@ -47,19 +47,9 @@
       throw error;
     }
   }
-  async function signUp(payload) {
-    const { data, error } = await client.auth.signUp({ email: payload.email, password: payload.password, options: {
-      data: { full_name: payload.fullName, display_name: payload.fullName, year_level: payload.year, program: payload.program }
-    } });
-    fail(error); return data;
-  }
   async function signOut() {
     if (!client) return;
     const { error } = await client.auth.signOut(); fail(error);
-  }
-  async function sendPasswordReset(email) {
-    const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
-    fail(error);
   }
   async function loadState() {
     const session = await getSession();
@@ -153,8 +143,8 @@
     return () => client.removeChannel(channel);
   }
   window.PrintFairBackend = Object.freeze({
-    isConfigured: () => Boolean(configured), getSession, getProfile, signIn, signUp, signOut,
-    sendPasswordReset, loadState, loadStations, createRequest, cancelRequest, updateStation,
+    isConfigured: () => Boolean(configured), getSession, getProfile, signIn, signOut,
+    loadState, loadStations, createRequest, cancelRequest, updateStation,
     addStation, correctRequest, getRequestByCode, claimCode, signedPdfUrl, subscribe
   });
 })();

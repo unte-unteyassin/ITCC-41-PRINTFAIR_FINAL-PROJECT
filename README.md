@@ -69,6 +69,7 @@ http://localhost:8765/kiosk.html
 ```
 The local server is for development/testing. A deployed kiosk requires an appropriate hosting environment and secure access configuration.
 Release notes
+Existing accounts sign in with their assigned student or staff role. Self-registration and password-reset controls are not exposed in the app; administrators manage account access. On the PDF preview, select individual pages with checkboxes or enter a page range. The selection is saved with the request and the kiosk extracts those exact pages.
 PrintFair currently accepts PDF files only (maximum 20 MiB and 5,000 pages). The deployed retrieval code expires 24 hours after submission. Retrieval records selected pages; physical printing is not independently verified. The checked-in PRINTFAIR.apk is the previous build; rebuild and test the Android package before distributing this updated source. The kiosk may be served separately.
 
 Tests
