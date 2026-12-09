@@ -92,7 +92,7 @@ alter table public.print_requests enable row level security;
 
 drop policy if exists "profile read self or staff" on public.profiles;
 create policy "profile read self or staff" on public.profiles for select to authenticated
-using (id = auth.uid() or public.printfair_is_admin());
+using (id = (select auth.uid()) or (select public.printfair_is_admin()));
 
 drop policy if exists "authenticated read stations" on public.stations;
 create policy "authenticated read stations" on public.stations for select to authenticated using (true);
@@ -102,7 +102,7 @@ using (public.printfair_is_admin()) with check (public.printfair_is_admin());
 
 drop policy if exists "student or staff read requests" on public.print_requests;
 create policy "student or staff read requests" on public.print_requests for select to authenticated
-using (student_id = auth.uid() or public.printfair_is_admin());
+using (student_id = (select auth.uid()) or (select public.printfair_is_admin()));
 
 grant select on public.profiles, public.stations, public.print_requests to authenticated;
 grant insert, update, delete on public.stations to authenticated;
@@ -142,11 +142,12 @@ begin
 end;
 $$;
 
-create or replace function public.create_print_request(
-  p_file_name text, p_storage_path text, p_total_pages integer,
-  p_page_range text, p_requested_pages integer
-) returns jsonb language plpgsql security definer set search_path = public, auth, extensions
-as $$
+CREATE OR REPLACE FUNCTION public.create_print_request(p_file_name text, p_storage_path text, p_total_pages integer, p_page_range text, p_requested_pages integer)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'auth', 'extensions'
+AS $function$
 declare
   v_user uuid := auth.uid();
   v_profile public.profiles%rowtype;
@@ -165,25 +166,31 @@ begin
   if v_user is null then raise exception 'Sign in is required.'; end if;
   select * into v_profile from public.profiles where id=v_user;
   if not found or v_profile.role <> 'student' then raise exception 'Only student accounts can submit requests.'; end if;
-  if p_file_name is null or p_file_name !~* '\.pdf$' then raise exception 'Only PDF documents are accepted.'; end if;
-  if p_storage_path is null or split_part(p_storage_path,'/',1) <> v_user::text then raise exception 'Invalid document storage path.'; end if;
+  if p_file_name is null or length(trim(p_file_name))=0 or length(p_file_name)>255 or p_file_name !~* '[.]pdf$' then raise exception 'Only PDF documents are accepted.'; end if;
+  if p_storage_path is null or split_part(p_storage_path,'/',1) <> v_user::text or p_storage_path !~* '[.]pdf$' then raise exception 'Invalid document storage path.'; end if;
   if p_total_pages is null or p_total_pages < 1 or p_total_pages > 5000 then raise exception 'Invalid PDF page count.'; end if;
-  if p_requested_pages is null or p_requested_pages < 1 then raise exception 'Select at least one page.'; end if;
+  if p_requested_pages is null or p_requested_pages < 1 or p_requested_pages > 20 then raise exception 'A request must contain between 1 and 20 pages.'; end if;
   if p_page_range is null or length(trim(p_page_range))=0 then raise exception 'Enter a page range.'; end if;
 
-  v_tokens := string_to_array(regexp_replace(p_page_range, '\s', '', 'g'), ',');
+  if length(p_page_range)>200 then raise exception 'The page range is too long.'; end if;
+  if p_page_range !~ '^[[:space:]]*[0-9]{1,4}[[:space:]]*(-[[:space:]]*[0-9]{1,4}[[:space:]]*)?(,[[:space:]]*[0-9]{1,4}[[:space:]]*(-[[:space:]]*[0-9]{1,4}[[:space:]]*)?)*$' then raise exception 'Invalid page range.'; end if;
+  v_tokens := string_to_array(regexp_replace(p_page_range, '[[:space:]]', '', 'g'), ',');
   foreach v_token in array v_tokens loop
     if v_token !~ '^[0-9]+(-[0-9]+)?$' then raise exception 'Invalid page range.'; end if;
     v_first := split_part(v_token,'-',1)::integer;
     v_last := case when position('-' in v_token)>0 then split_part(v_token,'-',2)::integer else v_first end;
     if v_first < 1 or v_last < v_first or v_last > p_total_pages then raise exception 'Page range exceeds the PDF page count.'; end if;
     for v_page in v_first..v_last loop
-      if not (v_page = any(v_pages)) then v_pages := array_append(v_pages,v_page); end if;
+      if not (v_page = any(v_pages)) then
+        v_pages := array_append(v_pages,v_page);
+        if cardinality(v_pages)>20 then raise exception 'A request cannot exceed 20 pages.'; end if;
+      end if;
     end loop;
   end loop;
   if cardinality(v_pages) <> p_requested_pages then raise exception 'Page range count does not match the selected pages.'; end if;
 
   perform pg_advisory_xact_lock(hashtext(v_user::text));
+  if not exists(select 1 from storage.objects where bucket_id='print-documents' and name=p_storage_path) then raise exception 'The uploaded PDF could not be found. Upload it again.'; end if;
   update public.print_requests set status='Expired',counted_pages=0,reason='Unused retrieval code expired',
     history=history || jsonb_build_array(jsonb_build_object('status','Expired','at',now(),'reason','Unused retrieval code expired'))
     where student_id=v_user and status='Reserved' and expires_at <= now();
@@ -197,7 +204,6 @@ begin
   if v_reserved + p_requested_pages > 20 then raise exception 'The request exceeds your remaining daily 20-page allowance.'; end if;
 
   v_expiry := now() + interval '24 hours';
-  if v_expiry <= now() then raise exception 'The library retrieval window for today has ended.'; end if;
   v_id := 'PF-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,10));
   v_code := 'CN3-' || upper(substr(encode(gen_random_bytes(6),'hex'),1,10));
   insert into public.print_requests(
@@ -206,13 +212,13 @@ begin
     status,retrieval_code,expires_at,history
   ) values (
     v_id,v_user,v_profile.full_name,v_profile.email,v_profile.year_level,v_profile.program,
-    p_file_name,p_storage_path,p_total_pages,regexp_replace(p_page_range, '\s','','g'),p_requested_pages,0,
+    p_file_name,p_storage_path,p_total_pages,regexp_replace(p_page_range, '[[:space:]]','','g'),p_requested_pages,0,
     'Reserved',v_code,v_expiry,
     jsonb_build_array(jsonb_build_object('status','Reserved','at',now(),'reason','Request submitted'))
   ) returning * into v_row;
   return to_jsonb(v_row);
 end;
-$$;
+$function$;
 
 create or replace function public.cancel_print_request(p_request_id text)
 returns jsonb language plpgsql security definer set search_path = public, auth
@@ -229,9 +235,12 @@ begin
 end;
 $$;
 
-create or replace function public.claim_print_request(p_code text,p_station_id text)
-returns jsonb language plpgsql security definer set search_path = public, auth
-as $$
+CREATE OR REPLACE FUNCTION public.claim_print_request(p_code text, p_station_id text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'auth'
+AS $function$
 declare v_row public.print_requests%rowtype; v_station public.stations%rowtype;
 begin
   if not public.printfair_is_admin() then raise exception 'Authorized library staff sign-in is required.'; end if;
@@ -246,23 +255,29 @@ begin
       where id=v_row.id returning * into v_row;
     return to_jsonb(v_row); -- Do not raise here: raising would roll back the Expired status update.
   end if;
+  if not exists(select 1 from storage.objects where bucket_id='print-documents' and name=v_row.storage_path) then raise exception 'The stored PDF is unavailable. The request has not been marked retrieved.'; end if;
   update public.print_requests set status='Retrieved',retrieved_at=now(),counted_pages=requested_pages,
     station_id=p_station_id,reason='Document retrieved by library staff; physical printing is not verified',
     history=history || jsonb_build_array(jsonb_build_object('status','Retrieved','at',now(),'reason','Document retrieved at '||v_station.name||' · '||v_station.floor))
     where id=v_row.id returning * into v_row;
   return to_jsonb(v_row);
 end;
-$$;
+$function$;
 
-create or replace function public.correct_print_request(
-  p_request_id text,p_status text,p_counted_pages integer,p_reason text
-) returns jsonb language plpgsql security definer set search_path = public, auth
-as $$
-declare v_row public.print_requests%rowtype; v_total integer;
+CREATE OR REPLACE FUNCTION public.correct_print_request(p_request_id text, p_status text, p_counted_pages integer, p_reason text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'auth'
+AS $function$
+declare v_row public.print_requests%rowtype; v_total integer; v_student uuid;
 begin
   if not public.printfair_is_admin() then raise exception 'Authorized staff sign-in is required.'; end if;
-  if p_status not in ('Reserved','Retrieved','Cancelled','Failed','Expired') then raise exception 'Invalid status.'; end if;
+  if p_status is null or p_status not in ('Reserved','Retrieved','Cancelled','Failed','Expired') then raise exception 'Invalid status.'; end if;
   if p_reason is null or length(trim(p_reason))=0 then raise exception 'A correction reason is required.'; end if;
+  select student_id into v_student from public.print_requests where id=p_request_id;
+  if not found then raise exception 'Request was not found.'; end if;
+  perform pg_advisory_xact_lock(hashtext(v_student::text));
   select * into v_row from public.print_requests where id=p_request_id for update;
   if not found then raise exception 'Request was not found.'; end if;
   if p_status='Reserved' then raise exception 'Staff cannot reactivate an old request.'; end if;
@@ -279,7 +294,7 @@ begin
     where id=p_request_id returning * into v_row;
   return to_jsonb(v_row);
 end;
-$$;
+$function$;
 
 grant execute on function public.printfair_is_admin() to authenticated;
 grant execute on function public.expire_own_print_requests() to authenticated;
@@ -290,3 +305,67 @@ grant execute on function public.correct_print_request(text,text,integer,text) t
 
 -- Optional realtime: enable print_requests and stations in Database > Publications > supabase_realtime.
 -- Only add these tables once, from the Supabase dashboard, to avoid duplicate-publication errors.
+
+
+CREATE OR REPLACE FUNCTION public.validate_print_request(p_code text, p_station_id text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'auth'
+AS $function$
+DECLARE
+    v_row public.print_requests%ROWTYPE;
+    v_station public.stations%ROWTYPE;
+BEGIN
+    IF NOT public.printfair_is_admin() THEN
+        RAISE EXCEPTION 'Authorized library staff sign-in is required.';
+    END IF;
+
+    SELECT * INTO v_station
+    FROM public.stations
+    WHERE id = p_station_id;
+
+    IF NOT FOUND OR v_station.status <> 'Operational' THEN
+        RAISE EXCEPTION 'Select an operational printing station.';
+    END IF;
+
+    SELECT * INTO v_row
+    FROM public.print_requests
+    WHERE upper(retrieval_code) = upper(trim(p_code));
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Code not found. Check the code and try again.';
+    END IF;
+
+    IF v_row.status <> 'Reserved' THEN
+        RAISE EXCEPTION 'This code has already been used or is no longer active.';
+    END IF;
+
+    IF v_row.expires_at <= now() THEN
+        UPDATE public.print_requests
+        SET status = 'Expired',
+            reason = 'Unused retrieval code expired',
+            counted_pages = 0,
+            history = history || jsonb_build_array(
+                jsonb_build_object(
+                    'status', 'Expired',
+                    'at', now(),
+                    'reason', 'Unused retrieval code expired'
+                )
+            )
+        WHERE id = v_row.id
+        RETURNING * INTO v_row;
+    END IF;
+
+    RETURN to_jsonb(v_row);
+END;
+$function$;
+
+-- Explicit RPC privileges and supporting foreign-key indexes.
+revoke execute on function public.handle_new_printfair_user() from public, anon, authenticated;
+revoke execute on function public.validate_print_request(text,text) from public, anon;
+grant execute on function public.validate_print_request(text,text) to authenticated;
+revoke execute on function public.printfair_is_admin(), public.expire_own_print_requests(), public.create_print_request(text,text,integer,text,integer), public.cancel_print_request(text), public.claim_print_request(text,text), public.correct_print_request(text,text,integer,text) from public, anon;
+grant execute on function public.printfair_is_admin(), public.expire_own_print_requests(), public.create_print_request(text,text,integer,text,integer), public.cancel_print_request(text), public.claim_print_request(text,text), public.correct_print_request(text,text,integer,text) to authenticated;
+create index if not exists print_requests_station_id_idx on public.print_requests(station_id);
+create index if not exists stations_updated_by_idx on public.stations(updated_by);
