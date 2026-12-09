@@ -33,6 +33,9 @@
   let uiDraftFileUrl = null;
   let selectedPdfFile = null;
   let selectedPdfBytes = null;
+  let pdfSelectionToken = 0;
+  let submittingRequest = false;
+  let previewPage = 1;
   let stopLiveUpdates = null;
   let profileReturn = 'dashboard';
   let correctionTarget = null;
@@ -128,7 +131,7 @@
     // A frozen afternoon clock lets the course UI demo work after library hours.
     const current=now().getTime(); let changed=false;
     for(const r of state.requests) {
-      if(r.status==='Reserved' && new Date(`${r.createdAt.slice(0,10)}T16:30:00+08:00`).getTime() <= current) {
+      if(r.status==='Reserved' && new Date(r.expiresAt || (new Date(r.createdAt).getTime()+24*60*60*1000)).getTime() <= current) {
         changeStatus(r,'Expired','Unused code expired'); changed=true;
       }
     }
@@ -226,8 +229,8 @@
     const validation=activeRequest()?'You already have an active request.':pages===null?'Enter a page range within the document.':pages>remainingPages()?`Only ${remainingPages()} pages are currently available.`:`Within your recorded allowance. Available: ${remainingPages()} · Request: ${pages} · Remaining: ${remainingPages()-pages}`;
     return shell(heading('Review & submit','Step 2 of 2 - Check your printing request') +
       '<div class="stepbar"><span class="on"></span><span class="on"></span></div><div class="row between xs"><strong>1 Uploaded</strong><strong>2 Review</strong></div>' +
-      card(`<div class="review-file">${icon('file',17)} <span class="filename">${escapeHTML(draft.file)}</span><span class="meta">${draft.totalPages} pages</span></div><div class="row top"><div class="pdfpreview"><div class="pdf-page"><canvas id="pdf-preview-canvas" aria-label="Selected PDF page preview"></canvas></div></div><div class="flex1"><b class="sm">Document preview</b><div class="bold top">Page <span id="preview-current">1</span> of ${draft.totalPages}</div><p class="sm text-muted">Review the document layout.</p><div class="row">${button(icon('left',16),'prev-preview','btn ghost sm')}${button(icon('arrow',16),'next-preview','btn ghost sm')}</div></div></div>`, 'top') +
-      card(`<b class="sm">Pages to print</b><p class="xs text-muted">Choose a range (example: 1-8)</p><div class="field-row"><input id="page-range" class="range-input" aria-label="Page range" value="${escapeHTML(draft.range)}"><span class="sm" id="range-count">${pages===null?'Invalid range':`${pages} pages selected`}</span></div>`, 'top') +
+      card(`<div class="review-file">${icon('file',17)} <span class="filename">${escapeHTML(draft.file)}</span><span class="meta">${draft.totalPages} pages</span></div><div class="pdf-preview-layout top"><div class="pdfpreview"><div class="pdf-page"><canvas id="pdf-preview-canvas" aria-label="Selected PDF page preview"></canvas></div></div><div class="pdf-preview-controls"><div><b class="sm">Document preview</b><div class="sm text-muted">Page <strong id="preview-current">${previewPage}</strong> of ${draft.totalPages}</div></div><div class="row">${button(icon('left',16),'prev-preview','btn ghost sm')}${button(icon('arrow',16),'next-preview','btn ghost sm')}</div></div><label class="preview-page-choice"><input type="checkbox" id="select-preview-page"><span>Include page <strong id="select-preview-number">${previewPage}</strong> in this request</span></label></div>`, 'top') +
+      card(`<div class="row between"><b class="sm">Pages to print</b><button type="button" class="link" id="clear-page-selection">Clear selection</button></div><p class="xs text-muted">Tick pages below or enter a range (e.g. 2-4,7). Use the preview arrows to browse.</p><div id="page-selection-grid" class="page-selection-grid" aria-label="Select PDF pages"></div><p id="page-selection-window" class="xs text-muted"></p><div class="field-row"><input id="page-range" class="range-input" aria-label="Page range" inputmode="text" autocomplete="off" maxlength="200" value="${escapeHTML(draft.range)}"><span class="sm" id="range-count">${pages===null?'Invalid range':`${pages} pages selected`}</span></div>`, 'top') +
       `<div class="notice ${allowed?'green':'red'}" id="validation-notice">${escapeHTML(validation)}</div>` +
       button('Submit print request','submit','btn block',true) + '<p class="xs text-muted centered">A retrieval code is generated after submission.</p></div>', 'requests');
   }
@@ -247,7 +250,7 @@
     if(!r) return shell(heading('Retrieval Code','No active request') + card('<p class="sm">There is no document currently awaiting retrieval.</p>')+button('Back to requests','requests','btn block top')+'</div>','requests');
     return shell(heading('Retrieval Code') + '<div class="text-status good-text">Ready for retrieval</div>' +
       card(`<div class="row"><span class="docicon">${icon('file',20)}</span><div><div class="filename">${escapeHTML(r.file)}</div><div class="meta">${r.pages} pages · PDF document<br>Requested ${timestampLabel(r.createdAt)}</div></div></div>`, 'top') +
-      `<div class="codebox"><small>YOUR RETRIEVAL CODE</small><div class="code">${escapeHTML(r.code)}</div><small>${icon('clock',12)} VALID UNTIL ${r.expiresAt?timestampLabel(r.expiresAt):'4:30 PM'}</small></div>` +
+      `<div class="codebox"><small>YOUR RETRIEVAL CODE</small><div class="code">${escapeHTML(r.code)}</div><small>${icon('clock',12)} VALID FOR 24 HOURS</small><p class="xs text-muted">Expires: ${timestampLabel(r.expiresAt || new Date(new Date(r.createdAt).getTime()+24*60*60*1000).toISOString())}</p></div>` +
       card(`<b class="sm">How to retrieve your document</b><div class="col top">${[
         'Go to an available library printing station',
         'Enter the code on the PC webpage',
@@ -310,47 +313,37 @@
     const headingText=staff?'Transaction details':'Request details';
     return shell(heading(headingText,'Digital request and retrieval record') +
       card(`<div class="row"><span class="docicon">${icon('file',19)}</span><div class="docinfo"><div class="filename">${escapeHTML(r.file)}</div><div class="meta">Request #${escapeHTML(r.id)}</div><div class="top">${badge(r.status)}</div></div><b class="sm">${r.pages} pages</b></div>`) +
-      '<h2>Student information</h2>' + card(informationRow('Student name',r.student)+informationRow('Gmail address',r.email)+informationRow('Year level',r.year)+informationRow('Course / Program',r.program)) +
+      '<h2>Student information</h2>' + card(informationRow('Student name',r.student)+informationRow('XU email address',r.email)+informationRow('Year level',r.year)+informationRow('Course / Program',r.program)) +
       '<h2>Request & retrieval record</h2>' + card(informationRow('Requested pages',`${r.pages} pages`)+informationRow('Pages counted in allowance',`${r.countedPages} pages`)+informationRow('Retrieved pages',`${r.retrievedAt?r.pages:0} pages`)+informationRow('Status',r.status)+informationRow('Requested at',timestampLabel(r.createdAt))+informationRow('Retrieved at',r.retrievedAt?timestampLabel(r.retrievedAt):'Not retrieved')+informationRow('Station',stationTitle(r.stationId)) + (r.reason?informationRow('Note',r.reason):'')) +
       '<div class="notice blue top">Retrieval is recorded automatically. This does not confirm physical printing.</div>' +
       (staff?button('Correct record','open-correction','btn block top'):button('Back to My requests','requests','btn block top'))+'</div>',staff?'transactions-admin':'requests',staff);
   }
   function login() {
     return `<div class="shell login-shell">${brand()}${heading('Welcome to PrintFair')}
-      ${card(`<div class="field"><label for="login-email">XU Email Address</label><input id="login-email" type="email" value="${cloudMode?'':escapeHTML(state.student.email)}" autocomplete="username" placeholder="example@my.xu.edu.ph"></div><div class="field"><label for="login-password">Password</label><input id="login-password" type="password" placeholder="Password" autocomplete="current-password"></div><div class="right">${button('Forgot password?','forgot-password','link')}</div>${button('Sign In','sign-in','btn block top',true)}<div class="role-options"><button type="button" class="btn secondary sm ${signInRole==='student'?'selected':''}" data-action="role-student" aria-pressed="${signInRole==='student'}">Student</button><button type="button" class="btn secondary sm ${signInRole==='admin'?'selected':''}" data-action="role-admin" aria-pressed="${signInRole==='admin'}">Staff</button></div>`,'loginbox')}
+      ${card(`<div class="field"><label for="login-email">XU Email Address</label><input id="login-email" type="email" value="${cloudMode?'':escapeHTML(state.student.email)}" autocomplete="username" placeholder="example@my.xu.edu.ph"></div><div class="field"><label for="login-password">Password</label><input id="login-password" type="password" placeholder="Password" autocomplete="current-password"></div>${button('Sign In','sign-in','btn block top',true)}<div class="role-options"><button type="button" class="btn secondary sm ${signInRole==='student'?'selected':''}" data-action="role-student" aria-pressed="${signInRole==='student'}">Student</button><button type="button" class="btn secondary sm ${signInRole==='admin'?'selected':''}" data-action="role-admin" aria-pressed="${signInRole==='admin'}">Staff</button></div>`,'loginbox')}
       <div class="notice blue centered login-note">For currently enrolled XU students<br>Staff accounts are issued to authorized personnel.</div>
-      <p class="xs text-muted centered">${cloudMode?'Use your registered XU account. Staff access is issued by the project administrator.':'Local demo mode: sign-in does not verify a real password.'}</p>
-      ${cloudMode?button('Create student account','register','btn secondary block top'):''}</div>`;
-  }
-  function register() {
-    return `<div class="shell login-shell">${brand()}${heading('Create student account','Use your official XU email address')}
-      ${card(`<div class="field"><label for="register-name">Full name</label><input id="register-name" autocomplete="name" maxlength="100"></div>
-      <div class="field"><label for="register-email">XU email</label><input id="register-email" type="email" placeholder="name@my.xu.edu.ph" autocomplete="email"></div>
-      <div class="field"><label for="register-year">Year level</label><select id="register-year"><option value="">Select year</option>${['1st Year','2nd Year','3rd Year','4th Year','5th Year'].map(x=>`<option>${x}</option>`).join('')}</select></div>
-      <div class="field"><label for="register-program">Course / Program</label><input id="register-program" maxlength="100" placeholder="e.g. BS Information Technology"></div>
-      <div class="field"><label for="register-password">Password</label><input id="register-password" type="password" autocomplete="new-password" minlength="8"></div>
-      ${button('Create account','create-account','btn block top',true)}`,'loginbox')}
-      ${button('Back to sign in','back-to-login','btn secondary block top')}</div>`;
+      <p class="xs text-muted centered">${cloudMode?'Use your existing PrintFair account. Contact authorized library staff for account access.':'Local demo mode: sign-in does not verify a real password.'}</p>
+      </div>`;
   }
   function guidelines() {
     return shell(heading('Free printing guidelines','XU Library service rules')+
-      card(`<div class="rules"><p>Maximum 20 pages per student each day.</p><p>First come, first served at the library.</p><p>Students supply their own bond paper.</p><p>Printing is for academic use.</p><p>The existing physical logbook is still required.</p><p>Printing hours: 8:30–11:30 AM and 1:30–4:30 PM (provided XU notice).</p><p>Temporary PDFs are removed at the end of the service day.</p></div>`) + button('Back to profile','back-to-profile','btn block top')+'</div>',state.role==='admin'?'profile-admin':'profile',state.role==='admin');
+      card(`<div class="rules"><p>Maximum 20 pages per student each day.</p><p>First come, first served at the library.</p><p>Students supply their own bond paper.</p><p>Printing is for academic use.</p><p>The existing physical logbook is still required.</p><p>Printing hours: 8:30–11:30 AM and 1:30–4:30 PM (provided XU notice).</p><p>Temporary document retention is subject to the library's storage policy.</p></div>`) + button('Back to profile','back-to-profile','btn block top')+'</div>',state.role==='admin'?'profile-admin':'profile',state.role==='admin');
   }
   const routes = {
-    login,register,dashboard,upload,review,requests,code,stations,allowance,
+    login,dashboard,upload,review,requests,code,stations,allowance,
     profile:()=>profile(false), 'dashboard-admin':adminDashboard,'stations-admin':adminStations,
     'transactions-admin':adminTransactions,'profile-admin':()=>profile(true),guidelines
   };
   function render() {
     expirePending();
     let r=route();
-    if(!state.role && !['login','register'].includes(r)) { location.hash='#login'; r='login'; }
+    if(r==='register' || (!state.role && r!=='login')) { location.hash='#login'; r='login'; }
     if (state.role === 'student' && (r.endsWith('-admin') || r.startsWith('transaction-detail/'))) { location.hash='#dashboard'; r='dashboard'; }
     if (state.role === 'admin' && ['dashboard','upload','review','requests','code','stations','allowance','profile'].includes(r)) { location.hash='#dashboard-admin'; r='dashboard-admin'; }
     const match = r.match(/^(request-detail|transaction-detail)\/(PF-[A-Z0-9]+)$/i);
     const view = match ? () => details(match[2],match[1]==='transaction-detail') : (routes[r] || dashboard);
     $('#app').innerHTML = view();
-    if(r==='review') { bindRange(); renderPdfPreview(Number($('#preview-current')?.textContent)||1); }
+    if(r==='review') { bindRange(); renderPdfPreview(previewPage); }
   }
   function navigate(page) { location.hash=`#${page}`; render(); window.scrollTo(0,0); }
   function notify(text) {
@@ -362,46 +355,72 @@
     if (!file) throw new Error('Choose a PDF document first.');
     if (file.size <= 0) throw new Error('This file is empty. Choose a non-empty PDF.');
     if (file.size > 20 * 1024 * 1024) throw new Error('The PDF is larger than the 20 MB upload limit.');
-    if (!/\.pdf$/i.test(file.name) || (file.type && file.type !== 'application/pdf')) throw new Error('Only PDF documents are accepted.');
+    if (!/\.pdf$/i.test(file.name)) throw new Error('Only PDF documents are accepted.');
     const bytes = await file.arrayBuffer();
     const head = new TextDecoder().decode(bytes.slice(0, 1024));
     if (!head.includes('%PDF-')) throw new Error('This file does not contain a valid PDF header.');
     if (!window.pdfjsLib) throw new Error('The PDF reader could not load. Check your internet connection and reload PrintFair.');
+    let pdf = null;
     try {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const task = window.pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)), isEvalSupported: false });
-      const pdf = await task.promise;
+      pdf = await task.promise;
       const pages = Number(pdf.numPages);
-      await pdf.destroy();
-      if (!Number.isInteger(pages) || pages < 1) throw new Error('The PDF has no readable pages.');
+      if (!Number.isInteger(pages) || pages < 1 || pages > 5000) throw new Error('The PDF page count is outside the supported range.');
       return { pages, bytes };
     } catch (error) {
       if (/password/i.test(error?.message || '')) throw new Error('This PDF is password-protected. Upload an unlocked copy.');
       throw new Error(`The PDF could not be read. It may be damaged or password-protected. (${error.message || 'Unknown PDF error'})`);
+    } finally {
+      if (pdf) { try { await pdf.destroy(); } catch (_) {} }
     }
   }
 
+  let previewRenderToken = 0;
   async function renderPdfPreview(pageNumber) {
     const canvas = $('#pdf-preview-canvas');
     if (!canvas || !selectedPdfBytes || !window.pdfjsLib) return;
+    const token = ++previewRenderToken;
+    let pdf = null;
     try {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const task = window.pdfjsLib.getDocument({ data: new Uint8Array(selectedPdfBytes.slice(0)), isEvalSupported: false });
-      const pdf = await task.promise;
-      const page = await pdf.getPage(pageNumber);
+      pdf = await task.promise;
+      if (token !== previewRenderToken || !canvas.isConnected) return;
+      const safePage = Math.min(pdf.numPages, Math.max(1, Number(pageNumber) || 1));
+      const previousButton = $('[data-action="prev-preview"]');
+      const nextButton = $('[data-action="next-preview"]');
+      if (previousButton) previousButton.disabled = safePage <= 1;
+      if (nextButton) nextButton.disabled = safePage >= pdf.numPages;
+      const page = await pdf.getPage(safePage);
+      if (token !== previewRenderToken || !canvas.isConnected) return;
       const base = page.getViewport({ scale: 1 });
-      const ratio = Math.max(1, window.devicePixelRatio || 1);
-      const scale = Math.min(105 / base.width, 140 / base.height);
+      const box = canvas.parentElement?.getBoundingClientRect();
+      const maxWidth = Math.max(160, (box?.width || 300) - 28);
+      const maxHeight = Math.max(200, (box?.height || 360) - 28);
+      const scale = Math.min(maxWidth / base.width, maxHeight / base.height);
       const viewport = page.getViewport({ scale });
-      canvas.width = Math.ceil(viewport.width * ratio);
-      canvas.height = Math.ceil(viewport.height * ratio);
+      const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      // Separate render buffers prevent competing PDF.js tasks on one canvas.
+      const buffer = document.createElement('canvas');
+      buffer.width = Math.ceil(viewport.width * ratio);
+      buffer.height = Math.ceil(viewport.height * ratio);
+      const context = buffer.getContext('2d');
+      if (!context) throw new Error('The PDF preview canvas is unavailable.');
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const renderTask = page.render({ canvasContext: context, viewport });
+      await renderTask.promise;
+      if (token !== previewRenderToken || !canvas.isConnected) return;
+      canvas.width = buffer.width;
+      canvas.height = buffer.height;
       canvas.style.width = `${viewport.width}px`;
       canvas.style.height = `${viewport.height}px`;
-      const context = canvas.getContext('2d');
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      await page.render({ canvasContext: context, viewport }).promise;
-      await pdf.destroy();
-    } catch (error) { console.warn('PDF page preview could not be rendered:', error); }
+      canvas.getContext('2d').drawImage(buffer, 0, 0);
+    } catch (error) {
+      if (token === previewRenderToken) console.warn('PDF page preview could not be rendered:', error);
+    } finally {
+      if (pdf) { try { await pdf.destroy(); } catch (_) {} }
+    }
   }
 
   async function applyCloudState() {
@@ -435,23 +454,65 @@
     } catch (error) { notify(`Backend connection: ${error.message}`); }
   }
 
+  function syncPageSelection() {
+    const input=$('#page-range'); if(!input) return;
+    const raw=state.draft.range;
+    const selected=raw.trim()?window.PrintFairRules.expandPageRange(raw,state.draft.totalPages):[];
+    const valid=selected!==null;
+    const pages=new Set(selected || []);
+    const n=valid?pages.size:null;
+    const checkbox=$('#select-preview-page');
+    if(checkbox) {checkbox.checked=pages.has(previewPage);checkbox.disabled=!valid||submittingRequest;}
+    const label=$('#select-preview-number'); if(label) label.textContent=previewPage;
+    const grid=$('#page-selection-grid');
+    if(grid) {
+      const first=Math.floor((previewPage-1)/20)*20+1;
+      const last=Math.min(first+19,state.draft.totalPages);
+      if(grid.dataset.first!==String(first) || grid.dataset.last!==String(last)) {
+        grid.innerHTML=Array.from({length:last-first+1},(_,i)=>first+i).map(page=>
+          `<label class="page-tile" data-page-tile="${page}"><input type="checkbox" data-select-page="${page}" aria-label="Include page ${page}"><span>${page}</span></label>`).join('');
+        grid.dataset.first=first;grid.dataset.last=last;
+      }
+      grid.querySelectorAll('[data-select-page]').forEach(el=>{
+        const p=Number(el.dataset.selectPage);
+        el.checked=pages.has(p);el.disabled=!valid||submittingRequest;
+        el.closest('.page-tile')?.classList.toggle('previewing',p===previewPage);
+      });
+      $('#page-selection-window').textContent=`Showing pages ${first}–${last} of ${state.draft.totalPages}`;
+    }
+    $('#range-count').textContent=n===null?'Invalid range':`${n} pages selected`;
+    const allowed=valid && window.PrintFairRules.canReserve(remainingPages(),n) && !activeRequest();
+    const note=$('#validation-notice'); note.className=`notice ${allowed?'green':'red'}`;
+    note.textContent=activeRequest()?'Another request is still active.':n===null?'Correct the range or clear the selection.':n===0?'Select at least one page.':allowed?`Available: ${remainingPages()} · Requested: ${n} · Remaining: ${remainingPages()-n}`:`Only ${remainingPages()} pages are available.`;
+    const submit=$('[data-action="submit"]');if(submit) submit.disabled=!allowed||submittingRequest;
+    input.disabled=submittingRequest;
+    const clear=$('#clear-page-selection');if(clear) clear.disabled=submittingRequest;
+  }
   function bindRange() {
     const input=$('#page-range'); if(!input) return;
-    input.addEventListener('input',()=>{
-      state.draft.range=input.value; save();
-      const n=validRange(input.value,state.draft.totalPages);
-      $('#range-count').textContent = n===null?'Invalid range':`${n} pages selected`;
-      const allowed=n!==null && n<=remainingPages() && !activeRequest();
-      const note=$('#validation-notice'); note.className=`notice ${allowed?'green':'red'}`;
-      note.textContent=activeRequest()?'Another request is still active.':n===null?'Enter a valid page range.':allowed?`Available: ${remainingPages()} · Requested: ${n} · Remaining: ${remainingPages()-n}`:`Only ${remainingPages()} pages are available.`;
+    const setRange=value=>{state.draft.range=value;input.value=value;save();syncPageSelection();};
+    const toggle=(page,checked)=>{
+      const next=window.PrintFairRules.toggleSelectedPage(state.draft.range,state.draft.totalPages,page,checked);
+      if(next===null){syncPageSelection();return notify('Correct or clear the page range first.');}
+      setRange(next);
+    };
+    input.addEventListener('input',()=>{state.draft.range=input.value;save();syncPageSelection();});
+    $('#select-preview-page').addEventListener('change',event=>toggle(previewPage,event.target.checked));
+    $('#page-selection-grid').addEventListener('change',event=>{
+      if(event.target.matches('[data-select-page]')) toggle(Number(event.target.dataset.selectPage),event.target.checked);
     });
+    $('#clear-page-selection').addEventListener('click',()=>setRange(''));
+    syncPageSelection();
   }
   async function submitRequest() {
+    if (submittingRequest) return;
     if (!selectedPdfFile || !state.draft.totalPages) return notify('Choose and validate a PDF before submitting.');
     if(activeRequest()) return notify('Only one active request is allowed.');
     const n=validRange(state.draft.range,state.draft.totalPages);
     if(n===null) return notify('Enter a valid page range within the PDF.');
     if(!window.PrintFairRules.canReserve(remainingPages(),n)) return notify(`Only ${remainingPages()} pages remain available.`);
+    submittingRequest = true;
+    syncPageSelection();
     try {
       let r;
       if (cloudMode) {
@@ -470,11 +531,13 @@
         r.storageKey=id;
         state.requests.unshift(r); save();
       }
+      previewPage=1;
       selectedPdfFile=null; selectedPdfBytes=null;
       if(uiDraftFileUrl) { URL.revokeObjectURL(uiDraftFileUrl); uiDraftFileUrl=null; }
       state.draft={file:'No document selected',totalPages:0,range:'',isSample:false}; save();
       navigate('requests'); notify('Request created. Your selected pages have been reserved.');
     } catch (error) { notify(error.message || 'The request could not be submitted.'); }
+    finally { submittingRequest = false; syncPageSelection(); }
   }
   function openModal(title,contents,actions) {
     document.querySelector('.modal-overlay')?.remove();
@@ -499,9 +562,11 @@
       case 'start-upload': if(activeRequest()) {notify('Resolve your active request before making another.');navigate('requests');}else navigate('upload'); break;
       case 'review': if(!selectedPdfFile || !state.draft.totalPages) { notify('Select and validate a PDF first.'); navigate('upload'); } else navigate('review'); break;
       case 'prev-preview': case 'next-preview': {
-        const curr=Number($('#preview-current')?.textContent)||1;
+        const curr=previewPage;
         const next=action==='next-preview'?Math.min(state.draft.totalPages,curr+1):Math.max(1,curr-1);
+        previewPage=next;
         if($('#preview-current')) $('#preview-current').textContent=next;
+        syncPageSelection();
         renderPdfPreview(next);
         break;
       }
@@ -520,18 +585,6 @@
       case 'open-kiosk': window.open('kiosk.html','_blank','noopener'); break;
       case 'role-student': signInRole='student';render();break;
       case 'role-admin': signInRole='admin';render();break;
-      case 'register': if(cloudMode) navigate('register'); else notify('Student registration is available after the shared backend is configured.'); break;
-      case 'back-to-login': navigate('login'); break;
-      case 'create-account': {
-        if(!cloudMode) return notify('Student registration requires a configured shared backend.');
-        const fullName=$('#register-name')?.value.trim(); const email=$('#register-email')?.value.trim();
-        const year=$('#register-year')?.value; const program=$('#register-program')?.value.trim(); const password=$('#register-password')?.value;
-        if(!fullName||!email||!year||!program||!password) return notify('Complete every field.');
-        if(!/^[^\s@]+@my\.xu\.edu\.ph$/i.test(email)) return notify('Use your official @my.xu.edu.ph email.');
-        if(password.length<8) return notify('Use a password with at least 8 characters.');
-        backend.signUp({fullName,email,year,program,password}).then(result=>{notify(result.session?'Account created. You can now sign in.':'Check your XU email to confirm your account, then sign in.');navigate('login');}).catch(error=>notify(error.message));
-        break;
-      }
       case 'sign-in': {
         const email=$('#login-email')?.value.trim();const pass=$('#login-password')?.value;
         if(!email||!email.includes('@')||!pass) return notify('Enter an email and password to continue.');
@@ -544,12 +597,12 @@
         break;
       }
       case 'logout': {
+        pdfSelectionToken += 1; previewPage=1;
         selectedPdfFile=null; selectedPdfBytes=null; state.draft={file:'No document selected',totalPages:0,range:'',isSample:false};
         if(uiDraftFileUrl) { URL.revokeObjectURL(uiDraftFileUrl); uiDraftFileUrl=null; }
         if(cloudMode) backend.signOut().then(()=>{if(stopLiveUpdates)stopLiveUpdates();state.role=null;state.requests=[];navigate('login');}).catch(error=>notify(error.message));
         else {state.role=null;save();navigate('login');} break;
       }
-      case 'forgot-password': { const email=$('#login-email')?.value.trim(); if(cloudMode&&email) backend.sendPasswordReset(email).then(()=>notify('Password reset email sent.')).catch(error=>notify(error.message)); else notify('Enter your email first. Password recovery is available after backend setup.'); break; }
       case 'guidelines': navigate('guidelines');break;
       case 'back-to-profile': navigate(state.role==='admin'?'profile-admin':'profile');break;
       case 'reset-demo': openModal('Reset sample data','<p class="sm">Restore the original sample accounts, stations, and request history?</p>',button('Keep current data','close-modal','btn secondary')+button('Reset sample data','confirm-reset','btn danger'));break;
@@ -596,15 +649,30 @@
   document.addEventListener('change',event=>{
     const input=event.target;
     if(input.id==='pdf-file') {
-      const file=input.files?.[0]; if(!file)return;
+      pdfSelectionToken += 1;
+      previewPage = 1;
+      const file=input.files?.[0];
       selectedPdfFile=null; selectedPdfBytes=null;
       if(uiDraftFileUrl) { URL.revokeObjectURL(uiDraftFileUrl); uiDraftFileUrl=null; }
+      if(!file) {
+        state.draft={file:'No document selected',totalPages:0,range:'',isSample:false};
+        save(); render(); return;
+      }
+      const selectionToken = ++pdfSelectionToken;
+      state.draft={file:'Validating PDF…',totalPages:0,range:'',isSample:false};
+      save();
       inspectPdf(file).then(parsed=>{
+        if(selectionToken !== pdfSelectionToken) return;
         selectedPdfFile=file; selectedPdfBytes=parsed.bytes;
         uiDraftFileUrl=URL.createObjectURL(file);
-        state.draft={file:file.name,totalPages:parsed.pages,range:`1-${Math.min(8,parsed.pages)}`,isSample:false};
+        state.draft={file:file.name,totalPages:parsed.pages,range:'',isSample:false};
         save();render();notify(`PDF validated: ${parsed.pages} actual pages detected.`);
-      }).catch(error=>{selectedPdfFile=null;selectedPdfBytes=null;state.draft={file:'No document selected',totalPages:0,range:'',isSample:false};render();notify(error.message);});
+      }).catch(error=>{
+        if(selectionToken !== pdfSelectionToken) return;
+        selectedPdfFile=null;selectedPdfBytes=null;
+        state.draft={file:'No document selected',totalPages:0,range:'',isSample:false};
+        save();render();notify(error.message);
+      });
     }
     if(input.matches('[data-station]')) {
       if(state.role!=='admin')return;
