@@ -125,7 +125,7 @@
   const pendingPages = () => currentUserRequests().filter(r => isToday(r) && r.status === 'Reserved').reduce((n,r)=>n+r.pages,0);
   const remainingPages = () => Math.max(0, LIMIT - usedPages() - pendingPages());
   const stationTitle = id => { const s = state.stations.find(x => x.id === id); return s ? `${s.name} · ${s.floor}` : 'Not recorded'; };
-  const validRange = (value,max) => window.PrintFairRules.parsePageRange(value,max);
+  const validRange = (value,max) => window.PrintFairRules.candidatePages(value,max)?.length ?? null;
   function expirePending() {
     if (cloudMode) return; // Cloud expiry is enforced by the database when a code is claimed.
     // A frozen afternoon clock lets the course UI demo work after library hours.
@@ -229,8 +229,8 @@
     const validation=activeRequest()?'You already have an active request.':pages===null?'Enter a page range within the document.':pages>remainingPages()?`Only ${remainingPages()} pages are currently available.`:`Within your recorded allowance. Available: ${remainingPages()} · Request: ${pages} · Remaining: ${remainingPages()-pages}`;
     return shell(heading('Review & submit','Step 2 of 2 - Check your printing request') +
       '<div class="stepbar"><span class="on"></span><span class="on"></span></div><div class="row between xs"><strong>1 Uploaded</strong><strong>2 Review</strong></div>' +
-      card(`<b class="sm">Pages to print</b><p class="xs text-muted">Enter a page range first (e.g. 2-8), then tick or untick pages in the preview.</p><div class="field-row"><input id="page-range" class="range-input" aria-label="Page range" inputmode="text" autocomplete="off" maxlength="200" placeholder="e.g. 2-8" value="${escapeHTML(draft.inputRange || '')}"><span class="sm" id="range-count">${pages===null?'Invalid range':`${pages} pages selected`}</span></div><p class="xs text-muted" id="selected-range-summary"></p>`, 'top') +
-      card(`<div class="review-file">${icon('file',17)} <span class="filename">${escapeHTML(draft.file)}</span><span class="meta">${draft.totalPages} pages</span></div><div class="pdf-preview-layout top"><div class="pdfpreview"><div class="pdf-page"><canvas id="pdf-preview-canvas" aria-label="Selected PDF page preview"></canvas></div><label class="preview-check"><input id="include-page" type="checkbox" disabled><span>Include page</span></label></div><div class="pdf-preview-controls"><div><b class="sm">Document preview</b><div class="sm text-muted">Page <strong id="preview-current">${previewPage}</strong> of ${draft.totalPages}</div></div><div class="row">${button(icon('left',16),'prev-preview','btn ghost sm')}${button(icon('arrow',16),'next-preview','btn ghost sm')}</div></div></div>`, 'top') +
+      card(`<b class="sm">Pages to print</b><p class="xs text-muted">Enter the pages you want to print (e.g. 1-5 or 2,4,7).</p><div class="field-row"><input id="page-range" class="range-input" aria-label="Page range" inputmode="text" autocomplete="off" maxlength="200" placeholder="e.g. 2-8" value="${escapeHTML(draft.range)}"><span class="sm" id="range-count">${pages===null?'Invalid range':`${pages} pages selected`}</span></div>`, 'top') +
+      card(`<div class="review-file">${icon('file',17)} <span class="filename">${escapeHTML(draft.file)}</span><span class="meta">${draft.totalPages} pages</span></div><div class="pdf-preview-layout top"><div class="pdfpreview"><div class="pdf-page"><canvas id="pdf-preview-canvas" aria-label="Selected PDF page preview"></canvas></div></div><div class="pdf-preview-controls"><div><b class="sm">Document preview</b><div class="sm text-muted">Page <strong id="preview-current">${previewPage}</strong> of ${draft.totalPages}</div></div><div class="row">${button(icon('left',16),'prev-preview','btn ghost sm')}${button(icon('arrow',16),'next-preview','btn ghost sm')}</div></div></div>`, 'top') +
       `<div class="notice ${allowed?'green':'red'}" id="validation-notice">${escapeHTML(validation)}</div>` +
       button('Submit print request','submit','btn block',true) + '<p class="xs text-muted centered">A retrieval code is generated after submission.</p></div>', 'requests');
   }
@@ -451,51 +451,26 @@
     } catch (error) { notify(`Backend connection: ${error.message}`); }
   }
 
-  function syncPageSelection() {
+  function syncRange() {
     const input=$('#page-range'); if(!input) return;
-    const rules=window.PrintFairRules, draft=state.draft;
-    const candidates=rules.candidatePages(draft.inputRange,draft.totalPages);
-    const selected=new Set(draft.selectedPages || []);
-    const chosen=candidates?candidates.filter(p=>selected.has(p)):[];
-    draft.range=rules.formatSelectedPages(chosen);
-    const n=chosen.length;
-    const checkbox=$('#include-page');
-    checkbox.checked=selected.has(previewPage) && Boolean(candidates?.includes(previewPage));
-    checkbox.disabled=submittingRequest || !candidates?.includes(previewPage);
-    $('#range-count').textContent=candidates?`${n} pages selected`:input.value.trim()?'Invalid range':'0 pages selected';
-    $('#selected-range-summary').textContent=chosen.length?`Selected for printing: ${draft.range}`:'No pages selected.';
-    const allowed=Boolean(candidates) && draft.range.length<=200 && rules.canReserve(remainingPages(),n) && !activeRequest();
-    const note=$('#validation-notice');note.className=`notice ${allowed?'green':'red'}`;
-    note.textContent=activeRequest()?'Another request is still active.':!candidates?'Enter a valid page range first.':!n?'Include at least one page.':draft.range.length>200?'Simplify the page selection.':allowed?`Available: ${remainingPages()} · Requested: ${n} · Remaining: ${remainingPages()-n}`:`Only ${remainingPages()} pages are available.`;
+    const n=validRange(state.draft.range,state.draft.totalPages);
+    const allowed=n!==null && window.PrintFairRules.canReserve(remainingPages(),n) && !activeRequest();
+    $('#range-count').textContent=n===null?(input.value.trim()?'Invalid range':'0 pages selected'):`${n} pages selected`;
+    const note=$('#validation-notice');
+    note.className=`notice ${allowed?'green':'red'}`;
+    note.textContent=activeRequest()?'Another request is still active.':n===null?'Enter a valid page range within the PDF.':allowed?`Available: ${remainingPages()} · Requested: ${n} · Remaining: ${remainingPages()-n}`:`Only ${remainingPages()} pages are available.`;
     input.disabled=submittingRequest;
     const submit=$('[data-action="submit"]');if(submit)submit.disabled=submittingRequest||!allowed;
     const prev=$('[data-action="prev-preview"]'),next=$('[data-action="next-preview"]');
-    if(prev)prev.disabled=previewPage<=1;if(next)next.disabled=previewPage>=draft.totalPages;
+    if(prev)prev.disabled=previewPage<=1;if(next)next.disabled=previewPage>=state.draft.totalPages;
   }
   function bindRange() {
     const input=$('#page-range');if(!input)return;
-    const rules=window.PrintFairRules;
     input.addEventListener('input',()=>{
-      state.draft.inputRange=input.value;
-      state.draft.selectedPages=rules.candidatePages(input.value,state.draft.totalPages)||[];
-      syncPageSelection();save();
+      state.draft.range=input.value;
+      save();syncRange();
     });
-    input.addEventListener('change',()=>{
-      const candidates=rules.candidatePages(input.value,state.draft.totalPages);
-      if(candidates?.length && !candidates.includes(previewPage)) {
-        previewPage=candidates[0];$('#preview-current').textContent=previewPage;
-        syncPageSelection();renderPdfPreview(previewPage);
-      }
-    });
-    $('#include-page').addEventListener('change',event=>{
-      const candidates=rules.candidatePages(state.draft.inputRange,state.draft.totalPages);
-      if(submittingRequest||!candidates?.includes(previewPage)){syncPageSelection();return;}
-      const selected=new Set(state.draft.selectedPages || []);
-      if(event.target.checked)selected.add(previewPage);else selected.delete(previewPage);
-      state.draft.selectedPages=candidates.filter(p=>selected.has(p));
-      syncPageSelection();save();
-    });
-    syncPageSelection();
+    syncRange();
   }
   async function submitRequest() {
     if (submittingRequest) return;
@@ -504,7 +479,7 @@
     const n=validRange(state.draft.range,state.draft.totalPages);
     if(n===null) return notify('Enter a valid page range within the PDF.');
     if(!window.PrintFairRules.canReserve(remainingPages(),n)) return notify(`Only ${remainingPages()} pages remain available.`);
-    submittingRequest = true; syncPageSelection();
+    submittingRequest = true; syncRange();
     try {
       let r;
       if (cloudMode) {
@@ -529,7 +504,7 @@
       state.draft={file:'No document selected',totalPages:0,range:'',isSample:false}; save();
       navigate('requests'); notify('Request created. Your selected pages have been reserved.');
     } catch (error) { notify(error.message || 'The request could not be submitted.'); }
-    finally { submittingRequest = false; syncPageSelection(); }
+    finally { submittingRequest = false; syncRange(); }
   }
   function openModal(title,contents,actions) {
     document.querySelector('.modal-overlay')?.remove();
@@ -558,7 +533,7 @@
         const next=action==='next-preview'?Math.min(state.draft.totalPages,curr+1):Math.max(1,curr-1);
         previewPage=next;
         if($('#preview-current')) $('#preview-current').textContent=next;
-        syncPageSelection();renderPdfPreview(next);
+        syncRange();renderPdfPreview(next);
         break;
       }
       case 'submit': submitRequest(); break;
@@ -656,7 +631,7 @@
         if(selectionToken !== pdfSelectionToken) return;
         selectedPdfFile=file; selectedPdfBytes=parsed.bytes;
         uiDraftFileUrl=URL.createObjectURL(file);
-        state.draft={file:file.name,totalPages:parsed.pages,range:'',inputRange:'',selectedPages:[],isSample:false};
+        state.draft={file:file.name,totalPages:parsed.pages,range:`1-${Math.min(8,parsed.pages)}`,isSample:false};
         save();render();notify(`PDF validated: ${parsed.pages} actual pages detected.`);
       }).catch(error=>{
         if(selectionToken !== pdfSelectionToken) return;

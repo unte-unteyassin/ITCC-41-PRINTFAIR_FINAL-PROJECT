@@ -45,16 +45,7 @@
     if (!raw || raw.length > 200 || !/^\s*\d{1,4}\s*(?:-\s*\d{1,4}\s*)?(?:,\s*\d{1,4}\s*(?:-\s*\d{1,4}\s*)?)*$/.test(raw)) return null;
     return expandPageRange(raw, maximumPages);
   }
-  function formatSelectedPages(pages) {
-    const ranges = [];
-    for (let i=0; i<pages.length; i++) {
-      const first=pages[i]; let last=first;
-      while(i+1<pages.length && pages[i+1]===last+1) last=pages[++i];
-      ranges.push(first===last?String(first):`${first}-${last}`);
-    }
-    return ranges.join(',');
-  }
-  const rules = Object.freeze({ parsePageRange, expandPageRange, canReserve, candidatePages, formatSelectedPages });
+  const rules = Object.freeze({ parsePageRange, expandPageRange, canReserve, candidatePages });
   if (typeof module !== 'undefined' && module.exports) module.exports = rules;
   if (typeof window !== 'undefined') window.PrintFairRules = rules;
 })();

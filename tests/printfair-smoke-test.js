@@ -31,7 +31,8 @@ assert.equal(rules.candidatePages('1 2',20),null);
 assert.equal(rules.candidatePages('00001',10),null);
 assert.equal(rules.candidatePages('',10),null);
 assert.equal(rules.candidatePages('2-11',10),null);
-assert.equal(rules.formatSelectedPages([2,4,5,7]),'2,4-5,7');
-assert.deepEqual(rules.expandPageRange(rules.formatSelectedPages([2,4,5,7]),10),[2,4,5,7]);
-assert.equal(rules.formatSelectedPages([]),'');
-console.log('Page selection regressions passed: 8 assertions.');
+
+assert.deepEqual(rules.candidatePages('2,4,7',9),[2,4,7]);
+assert.deepEqual(rules.candidatePages('1,1',1),[1]);
+assert.deepEqual(rules.candidatePages(' 2 - 4 , 7 ',9),[2,3,4,7]);
+console.log('Page range regressions passed: 8 assertions.');
